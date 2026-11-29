@@ -351,17 +351,24 @@ fn is_core_font(name: &str) -> bool {
     }
 }
 
-fn encoding_to_unicode_table(name: &[u8]) -> Vec<u16> {
+/// The table for a named encoding, or `None` for a name this reader does
+/// not know: its characters then read through the font's unicode map, or as
+/// U+FFFD, rather than stopping the whole file.
+fn encoding_to_unicode_table(name: &[u8]) -> Option<Vec<u16>> {
     let encoding = match &name[..] {
         b"MacRomanEncoding" => encodings::MAC_ROMAN_ENCODING,
         b"MacExpertEncoding" => encodings::MAC_EXPERT_ENCODING,
         b"WinAnsiEncoding" => encodings::WIN_ANSI_ENCODING,
-        _ => panic!("unexpected encoding {:?}", pdf_to_utf8(name))
+        b"StandardEncoding" => encodings::STANDARD_ENCODING,
+        _ => {
+            dlog!("unexpected encoding {:?}", pdf_to_utf8(name));
+            return None;
+        }
     };
     let encoding_table = encoding.iter()
-        .map(|x| if let &Some(x) = x { glyphnames::name_to_unicode(x).unwrap() } else { 0 })
+        .map(|x| if let &Some(x) = x { glyphnames::name_to_unicode(x).unwrap_or(0) } else { 0 })
         .collect();
-    encoding_table
+    Some(encoding_table)
 }
 
 /* "Glyphs in the font are selected by single-byte character codes obtained from a string that
@@ -464,13 +471,13 @@ impl<'a> PdfSimpleFont<'a> {
         match encoding {
             Some(&Object::Name(ref encoding_name)) => {
                 dlog!("encoding {:?}", pdf_to_utf8(encoding_name));
-                encoding_table = Some(encoding_to_unicode_table(encoding_name));
+                encoding_table = encoding_to_unicode_table(encoding_name);
             }
             Some(&Object::Dictionary(ref encoding)) => {
                 //dlog!("Encoding {:?}", encoding);
                 let mut table = if let Some(base_encoding) = maybe_get_name(doc, encoding, b"BaseEncoding") {
                     dlog!("BaseEncoding {:?}", base_encoding);
-                    encoding_to_unicode_table(base_encoding)
+                    encoding_to_unicode_table(base_encoding).unwrap_or_else(|| Vec::from(PDFDocEncoding))
                 } else {
                     Vec::from(PDFDocEncoding)
                 };
@@ -487,8 +494,8 @@ impl<'a> PdfSimpleFont<'a> {
                                 // XXX: names of Type1 fonts can map to arbitrary strings instead of real
                                 // unicode names, so we should probably handle this differently
                                 let unicode = glyphnames::name_to_unicode(&name);
-                                if let Some(unicode) = unicode{
-                                    table[code as usize] = unicode;
+                                if let (Some(unicode), Some(slot)) = (unicode, <usize as ::std::convert::TryFrom<i64>>::try_from(code).ok().and_then(|c| table.get_mut(c))) {
+                                    *slot = unicode;
                                     if let Some(ref mut unicode_map) = unicode_map {
                                         let be = [unicode];
                                         match unicode_map.entry(code as u32) {
@@ -560,7 +567,7 @@ impl<'a> PdfSimpleFont<'a> {
                         .collect());
                 }
             }
-            _ => { panic!() }
+            _ => { dlog!("an Encoding of the wrong type reads as none"); }
         }
 
         let mut width_map = HashMap::new();
@@ -699,13 +706,13 @@ impl<'a> PdfType3Font<'a> {
         match encoding {
             Some(&Object::Name(ref encoding_name)) => {
                 dlog!("encoding {:?}", pdf_to_utf8(encoding_name));
-                encoding_table = Some(encoding_to_unicode_table(encoding_name));
+                encoding_table = encoding_to_unicode_table(encoding_name);
             }
             Some(&Object::Dictionary(ref encoding)) => {
                 //dlog!("Encoding {:?}", encoding);
                 let mut table = if let Some(base_encoding) = maybe_get_name(doc, encoding, b"BaseEncoding") {
                     dlog!("BaseEncoding {:?}", base_encoding);
-                    encoding_to_unicode_table(base_encoding)
+                    encoding_to_unicode_table(base_encoding).unwrap_or_else(|| Vec::from(PDFDocEncoding))
                 } else {
                     Vec::from(PDFDocEncoding)
                 };
@@ -721,8 +728,8 @@ impl<'a> PdfType3Font<'a> {
                                 // XXX: names of Type1 fonts can map to arbitrary strings instead of real
                                 // unicode names, so we should probably handle this differently
                                 let unicode = glyphnames::name_to_unicode(&name);
-                                if let Some(unicode) = unicode{
-                                    table[code as usize] = unicode;
+                                if let (Some(unicode), Some(slot)) = (unicode, <usize as ::std::convert::TryFrom<i64>>::try_from(code).ok().and_then(|c| table.get_mut(c))) {
+                                    *slot = unicode;
                                 }
                                 dlog!("{} = {} ({:?})", code, name, unicode);
                                 if let Some(ref unicode_map) = unicode_map {
@@ -730,7 +737,7 @@ impl<'a> PdfType3Font<'a> {
                                 }
                                 code += 1;
                             }
-                            _ => { panic!("wrong type"); }
+                            _ => { dlog!("skipping a Differences entry of the wrong type"); }
                         }
                     }
                 }
@@ -743,7 +750,7 @@ impl<'a> PdfType3Font<'a> {
 
                 encoding_table = Some(table);
             }
-            _ => { panic!() }
+            _ => { encoding_table = None; }
         }
 
         let first_char: i64 = get(doc, font, b"FirstChar");
@@ -868,7 +875,10 @@ impl<'a> PdfFont for PdfType3Font<'a> {
         if let Some(width) = width {
             return *width;
         } else {
-            panic!("missing width for {} {:?}", id, self.font);
+            // A code outside FirstChar..LastChar: draw it with no width
+            // rather than stop the whole file.
+            dlog!("missing width for {} {:?}", id, self.font);
+            0.
         }
     }
     /*fn decode(&self, chars: &[u8]) -> String {

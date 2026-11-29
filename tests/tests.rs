@@ -82,25 +82,23 @@ impl ExpectedText<'_> {
     }
 }
 
-/// A simple font whose ToUnicode map lacks a code, with no /Encoding to fall
-/// back to, reads that character as U+FFFD instead of panicking.
-#[test]
-fn a_code_missing_from_the_unicode_map_with_no_encoding_reads_as_unknown() {
+/// A one-page PDF that shows "AB" in `font`; its ToUnicode map, when asked
+/// for, maps only <41> to "A".
+fn page_showing_ab(font: lopdf::Dictionary, with_to_unicode: bool) -> Vec<u8> {
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Document, Object, Stream};
 
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
-    let cmap = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+    let mut font = font;
+    if with_to_unicode {
+        let cmap = b"/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
 /CMapName /Test def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n\
 1 beginbfchar\n<41> <0041>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
-    let to_unicode = doc.add_object(Stream::new(dictionary! {}, cmap.to_vec()));
-    let font_id = doc.add_object(dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type1",
-        "BaseFont" => "NoEncodingFont",
-        "ToUnicode" => to_unicode,
-    });
+        let to_unicode = doc.add_object(Stream::new(dictionary! {}, cmap.to_vec()));
+        font.set("ToUnicode", to_unicode);
+    }
+    let font_id = doc.add_object(font);
     let resources_id = doc.add_object(dictionary! {
         "Font" => dictionary! { "F1" => font_id },
     });
@@ -133,7 +131,74 @@ fn a_code_missing_from_the_unicode_map_with_no_encoding_reads_as_unknown() {
     doc.trailer.set("Root", catalog_id);
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
+    bytes
+}
 
+/// A simple font whose ToUnicode map lacks a code, with no /Encoding to fall
+/// back to, reads that character as U+FFFD instead of panicking.
+#[test]
+fn a_code_missing_from_the_unicode_map_with_no_encoding_reads_as_unknown() {
+    use lopdf::dictionary;
+    let bytes = page_showing_ab(
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "NoEncodingFont",
+        },
+        true,
+    );
     let text = pdf_extract::extract_text_from_mem(&bytes).expect("read, not a panic");
+    assert!(text.contains("A\u{FFFD}"), "got {:?}", text);
+}
+
+/// The same for a Type3 font with no /Encoding, drawing a code outside its
+/// FirstChar..LastChar widths: no panic, the unknown character is U+FFFD.
+#[test]
+fn a_type3_font_with_no_encoding_and_a_missing_width_reads_as_unknown() {
+    use lopdf::{dictionary, Object};
+    let bytes = page_showing_ab(
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type3",
+            "FontMatrix" => vec![Object::Real(0.001), 0.into(), 0.into(), Object::Real(0.001), 0.into(), 0.into()],
+            "FontBBox" => vec![0.into(), 0.into(), 1000.into(), 1000.into()],
+            "CharProcs" => dictionary! {},
+            "FirstChar" => 65,
+            "LastChar" => 65,
+            "Widths" => vec![500.into()],
+        },
+        true,
+    );
+    let text = pdf_extract::extract_text_from_mem(&bytes).expect("read, not a panic");
+    assert!(text.contains("A\u{FFFD}"), "got {:?}", text);
+}
+
+/// /StandardEncoding is read through its table, and an encoding name this
+/// reader does not know no longer stops the file.
+#[test]
+fn standard_and_unknown_encoding_names_read_without_a_panic() {
+    use lopdf::dictionary;
+    let standard = page_showing_ab(
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "NoEncodingFont",
+            "Encoding" => "StandardEncoding",
+        },
+        false,
+    );
+    let text = pdf_extract::extract_text_from_mem(&standard).expect("read, not a panic");
+    assert!(text.contains("AB"), "got {:?}", text);
+
+    let unknown = page_showing_ab(
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "NoEncodingFont",
+            "Encoding" => "NoSuchEncoding",
+        },
+        true,
+    );
+    let text = pdf_extract::extract_text_from_mem(&unknown).expect("read, not a panic");
     assert!(text.contains("A\u{FFFD}"), "got {:?}", text);
 }
