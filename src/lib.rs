@@ -832,10 +832,16 @@ impl<'a> PdfFont for PdfSimpleFont<'a> {
                     debug!("missing char {:?} in unicode map {:?} for {:?}", char, unicode_map, self.font);
                     // some pdf's like http://arxiv.org/pdf/2312.00064v1 are missing entries in their unicode map but do have
                     // entries in the encoding.
-                    let encoding = self.encoding.as_ref().map(|x| &x[..]).expect("missing unicode map and encoding");
-                    let s = to_utf8(encoding, &slice);
-                    debug!("falling back to encoding {} -> {:?}", char, s);
-                    s
+                    // With neither, the character's text is unknown: say so with
+                    // U+FFFD rather than guess a letter or stop the whole file.
+                    match self.encoding.as_ref() {
+                        Some(encoding) => {
+                            let s = to_utf8(&encoding[..], &slice);
+                            debug!("falling back to encoding {} -> {:?}", char, s);
+                            s
+                        }
+                        None => "\u{FFFD}".to_string(),
+                    }
                 }
                 Some(s) => { s.clone() }
             };
@@ -882,10 +888,16 @@ impl<'a> PdfFont for PdfType3Font<'a> {
                     debug!("missing char {:?} in unicode map {:?} for {:?}", char, unicode_map, self.font);
                     // some pdf's like http://arxiv.org/pdf/2312.00577v1 are missing entries in their unicode map but do have
                     // entries in the encoding.
-                    let encoding = self.encoding.as_ref().map(|x| &x[..]).expect("missing unicode map and encoding");
-                    let s = to_utf8(encoding, &slice);
-                    debug!("falling back to encoding {} -> {:?}", char, s);
-                    s
+                    // With neither, the character's text is unknown: say so with
+                    // U+FFFD rather than guess a letter or stop the whole file.
+                    match self.encoding.as_ref() {
+                        Some(encoding) => {
+                            let s = to_utf8(&encoding[..], &slice);
+                            debug!("falling back to encoding {} -> {:?}", char, s);
+                            s
+                        }
+                        None => "\u{FFFD}".to_string(),
+                    }
                 }
                 Some(s) => { s.clone() }
             };
